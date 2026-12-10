@@ -42,11 +42,15 @@ document.body.appendChild(renderer.domElement);
 document.body.appendChild(VRButton.createButton(renderer));
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.05, 6000);
+const camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.05, 300)   // v16b: lejos = 300 m (con 6 km las superficies pegadas parpadeaban);
 const rig = new THREE.Group(); rig.add(camera); scene.add(rig);
 scene.add(new THREE.HemisphereLight(0xfff4e6, 0x7a6a58, 1.2));
 
 const NAV = await (await fetch('nav.json')).json();
+const celda = (rej, x, z) => {
+  const i = Math.floor((x - NAV.x0) / NAV.paso), j = Math.floor((z - NAV.y0) / NAV.paso);
+  return rej && j >= 0 && j < NAV.ny && i >= 0 && i < NAV.nx && rej[j][i] === '1';
+};
 const libre = (x, z) => {
   const i = Math.floor((x - NAV.x0) / NAV.paso), j = Math.floor((z - NAV.y0) / NAV.paso);
   return j >= 0 && j < NAV.ny && i >= 0 && i < NAV.nx && NAV.libre[j][i] === '1';
@@ -62,7 +66,7 @@ cielo.mapping = THREE.EquirectangularReflectionMapping; cielo.colorSpace = THREE
 scene.background = cielo; scene.environment = cielo;
 scene.backgroundRotation.y = Math.PI / 2; scene.environmentRotation.y = Math.PI / 2;
 
-const suelos = [];
+const suelos = [], todo = [];
 const gltf = await new GLTFLoader().loadAsync('salon.glb', e => {
   if (e.total) document.getElementById('pc').textContent = Math.round(100 * e.loaded / e.total) + ' %';
 });
@@ -80,10 +84,23 @@ gltf.scene.traverse(o => {
     if (m.transparent || m.opacity < 1) { m.depthWrite = false; m.side = THREE.DoubleSide; }
   }
   if (['suelo', 'fuera', 'obra'].includes(g)) suelos.push(o);
+  if (!(o.material.transparent || o.material.opacity < 1)) todo.push(o);   // para el salto: lo primero que toca el rayo (no se atraviesan muros)
 });
 scene.add(gltf.scene);
 document.getElementById('carga').remove();
 window.__listo = true;
+
+// --- si metes la cabeza en un muro o un mueble alto, la vista se funde a negro (en las gafas no se puede frenar el cuerpo)
+const velo = new THREE.Mesh(new THREE.SphereGeometry(0.12, 16, 12),
+  new THREE.MeshBasicMaterial({ color: 0x000000, side: THREE.BackSide, transparent: true, opacity: 0, depthTest: false }));
+velo.renderOrder = 999; camera.add(velo);
+const cabW = new THREE.Vector3();
+function veloCabeza() {
+  camera.getWorldPosition(cabW);
+  const dentro = cabW.y > 1.4 && celda(NAV.cabeza, cabW.x, cabW.z);
+  velo.material.opacity += ((dentro ? 1 : 0) - velo.material.opacity) * 0.25;
+  velo.visible = velo.material.opacity > 0.01;
+}
 
 // --- teletransporte: gatillo apretado = rayo; al soltar, vas donde apunta si es suelo libre
 const marca = new THREE.Mesh(new THREE.RingGeometry(0.18, 0.24, 40).rotateX(-Math.PI / 2),
@@ -92,7 +109,8 @@ marca.visible = false; scene.add(marca);
 const ray = new THREE.Raycaster();
 function destino(origen, dir) {
   ray.set(origen, dir); ray.far = 40;
-  const h = ray.intersectObjects(suelos, false)[0];
+  const h = ray.intersectObjects(todo, false)[0];
+  // lo primero que toca el rayo tiene que ser suelo (o alfombra): mirando hacia arriba y a menos de 20 cm de altura
   if (!h || h.face.normal.clone().transformDirection(h.object.matrixWorld).y < 0.5) return null;
   if (h.point.y > 0.2 || !libre(h.point.x, h.point.z)) return null;
   return h.point;
@@ -139,6 +157,7 @@ addEventListener('pointermove', e => {
   yaw += dx * 0.004; pitch = Math.max(-1.3, Math.min(1.3, pitch + dy * 0.004)); arr = [e.clientX, e.clientY];
 });
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+window.__prueba = (o, d) => { const p = destino(new THREE.Vector3(...o), new THREE.Vector3(...d).normalize()); return p ? [p.x, p.y, p.z] : null; };
 window.__vista = (x, z, y, ang, inc) => { rig.position.set(x, 0, z); camera.position.set(0, y, 0); yaw = -ang; pitch = inc || 0; };
 
 const tmpO = new THREE.Vector3(), tmpD = new THREE.Vector3(), q = new THREE.Quaternion();
@@ -159,6 +178,7 @@ renderer.setAnimationLoop(() => {
   } else {
     camera.rotation.set(-pitch, -yaw, 0, 'YXZ');
   }
+  if (renderer.xr.isPresenting) veloCabeza();
   renderer.render(scene, camera);
 });
 </script>
