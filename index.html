@@ -20,7 +20,7 @@
 <body>
 <div id="carga">Cargando el salón… <span id="pc"></span></div>
 <div id="info"><b>Ático de Santurtzi</b> — escala real 1:1.<br>
-En las gafas: anda con tus pasos; para ir más lejos, aprieta el gatillo, apunta al suelo y suelta. Apunta a una puerta y suelta el gatillo para abrirla o cerrarla. Palanca a los lados: girar 30°.<br>
+En las gafas: anda con tus pasos; para ir más lejos, aprieta el gatillo, apunta al suelo y suelta. Apunta a una puerta y suelta el gatillo para abrirla o cerrarla. Palanca izquierda: deslizarte (si te marea, usa el salto). Palanca derecha a los lados: girar 30°.<br>
 En pantalla: arrastra para mirar, clic en el suelo para ir, clic en una puerta para abrirla o cerrarla.</div>
 <script type="module">
 import * as THREE from 'three';
@@ -188,7 +188,9 @@ window.__prueba = (o, d) => { const p = destino(new THREE.Vector3(...o), new THR
 window.__vista = (x, z, y, ang, inc) => { rig.position.set(x, 0, z); camera.position.set(0, y, 0); yaw = -ang; pitch = inc || 0; };
 
 const tmpO = new THREE.Vector3(), tmpD = new THREE.Vector3(), q = new THREE.Quaternion();
+const reloj = new THREE.Clock(), VEL = 1.3;      // v17b: 1,3 m/s al deslizarse (paso tranquilo)
 renderer.setAnimationLoop(() => {
+  const dt = Math.min(reloj.getDelta(), 0.05);
   if (renderer.xr.isPresenting) {
     for (const c of mandos) {
       if (!c.userData.apunta) continue;
@@ -200,6 +202,18 @@ renderer.setAnimationLoop(() => {
     const s = renderer.xr.getSession();
     for (const src of s ? s.inputSources : []) {
       const ax = src.gamepad && src.gamepad.axes; if (!ax || ax.length < 4) continue;
+      if (src.handedness === 'left') {         // v17b: palanca izquierda = deslizarse (opcional; marea más que el salto)
+        const fx = ax[2], fz = ax[3], m = Math.hypot(fx, fz);
+        if (m > 0.2) {
+          camera.getWorldPosition(tmpO); camera.getWorldDirection(tmpD); tmpD.y = 0; tmpD.normalize();
+          const k = VEL * dt * Math.min(1, (m - 0.2) / 0.8) / m;
+          const dx = (-fz * tmpD.x - fx * tmpD.z) * k, dz = (-fz * tmpD.z + fx * tmpD.x) * k;
+          if (libre(tmpO.x + dx, tmpO.z + dz)) { rig.position.x += dx; rig.position.z += dz; }       // no se atraviesan muros ni muebles
+          else if (libre(tmpO.x + dx, tmpO.z)) rig.position.x += dx;                                // roza la pared y sigue
+          else if (libre(tmpO.x, tmpO.z + dz)) rig.position.z += dz;
+        }
+        continue;
+      }
       if (Math.abs(ax[2]) > 0.7 && giroListo) { girar(ax[2] > 0 ? -Math.PI / 6 : Math.PI / 6); giroListo = false; }
       if (Math.abs(ax[2]) < 0.3) giroListo = true;
     }
