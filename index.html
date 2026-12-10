@@ -2,12 +2,20 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Ático Santurtzi en VR</title>
 <style>
   html, body { margin: 0; height: 100%; background: #1d1b18; color: #f2ece2; font-family: system-ui, sans-serif; overflow: hidden; }
   #info { position: absolute; top: 12px; left: 12px; right: 12px; font-size: 15px; line-height: 1.4; text-shadow: 0 1px 2px #000; pointer-events: none; }
   #info b { color: #e8c98f; }
+  #info { transition: opacity .6s; }
+  #info.fuera { opacity: 0; }
+  .bot { position: absolute; top: 10px; width: 40px; height: 40px; border-radius: 20px; border: 1px solid #fff8; background: #0006; color: #fff; font-size: 20px; line-height: 38px; text-align: center; padding: 0; opacity: .55; z-index: 5; }
+  #bAyuda { right: 10px; } #bPant { right: 58px; }
+  html, body { touch-action: none; -webkit-user-select: none; user-select: none; }
   #carga { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 22px; background: #1d1b18; }
 </style>
 <script type="importmap">
@@ -20,8 +28,9 @@
 <body>
 <div id="carga">Cargando el salón… <span id="pc"></span></div>
 <div id="info"><b>Ático de Santurtzi</b> — escala real 1:1.<br>
-En las gafas: anda con tus pasos; para ir más lejos, aprieta el gatillo, apunta al suelo y suelta. Apunta a una puerta y suelta el gatillo para abrirla o cerrarla. Palanca izquierda: deslizarte (si te marea, usa el salto). Palanca derecha a los lados: girar 30°.<br>
+En las gafas: anda con tus pasos; para ir más lejos, aprieta el gatillo, apunta al suelo y suelta. Las puertas están abiertas: se cruzan saltando o deslizándote; apunta a una y suelta el gatillo para cerrarla o abrirla. Palanca izquierda: deslizarte (si te marea, usa el salto). Palanca derecha a los lados: girar 30°.<br>
 En pantalla: arrastra para mirar, clic en el suelo para ir, clic en una puerta para abrirla o cerrarla.</div>
+<button class="bot" id="bAyuda" title="Ayuda">?</button><button class="bot" id="bPant" title="Pantalla completa">⛶</button>
 <script type="module">
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -39,7 +48,17 @@ renderer.xr.setReferenceSpaceType('local-floor');      // suelo de la casa = tu 
 renderer.xr.setFramebufferScaleFactor(1.4);            // más nitidez en las Quest 3
 renderer.xr.setFoveation(0.2);
 document.body.appendChild(renderer.domElement);
-document.body.appendChild(VRButton.createButton(renderer));
+const botonVR = VRButton.createButton(renderer); document.body.appendChild(botonVR);
+// v18b: fuera de las gafas (móvil, ordenador) no se enseña el botón de VR; las instrucciones se quitan solas y vuelven con «?»
+const hayXR = navigator.xr ? await navigator.xr.isSessionSupported('immersive-vr').catch(() => false) : false;
+if (!hayXR) botonVR.style.display = 'none';
+const info = document.getElementById('info'); let tInfo = setTimeout(() => info.classList.add('fuera'), 7000);
+document.getElementById('bAyuda').addEventListener('click', e => { e.stopPropagation(); clearTimeout(tInfo); info.classList.toggle('fuera'); });
+renderer.domElement.addEventListener('pointerdown', () => { clearTimeout(tInfo); info.classList.add('fuera'); });
+const bPant = document.getElementById('bPant'), raizP = document.documentElement;
+const pedirP = raizP.requestFullscreen || raizP.webkitRequestFullscreen;
+if (!pedirP || navigator.standalone) bPant.style.display = 'none';
+else bPant.addEventListener('click', e => { e.stopPropagation(); if (document.fullscreenElement || document.webkitFullscreenElement) (document.exitFullscreen || document.webkitExitFullscreen).call(document); else pedirP.call(raizP); });
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.05, 300)   // v16b: lejos = 300 m (con 6 km las superficies pegadas parpadeaban);
@@ -51,9 +70,14 @@ const celda = (rej, x, z) => {
   const i = Math.floor((x - NAV.x0) / NAV.paso), j = Math.floor((z - NAV.y0) / NAV.paso);
   return rej && j >= 0 && j < NAV.ny && i >= 0 && i < NAV.nx && rej[j][i] === '1';
 };
+// v18: una puerta cerrada corta el paso (franja del umbral en nav.json); abierta, se cruza saltando o deslizándose
+const cerrada = (x, z) => {
+  for (const p of puertas) { const r = p.userData.paso; if (r && !p.userData.abierta && x >= r[0] && x <= r[2] && z >= r[1] && z <= r[3]) return true; }
+  return false;
+};
 const libre = (x, z) => {
   const i = Math.floor((x - NAV.x0) / NAV.paso), j = Math.floor((z - NAV.y0) / NAV.paso);
-  return j >= 0 && j < NAV.ny && i >= 0 && i < NAV.nx && NAV.libre[j][i] === '1';
+  return j >= 0 && j < NAV.ny && i >= 0 && i < NAV.nx && NAV.libre[j][i] === '1' && !cerrada(x, z);
 };
 const [IX, IZ] = NAV.inicio;
 rig.position.set(IX, 0, IZ);
@@ -66,6 +90,14 @@ cielo.mapping = THREE.EquirectangularReflectionMapping; cielo.colorSpace = THREE
 scene.background = cielo; scene.environment = cielo;
 scene.backgroundRotation.y = Math.PI / 2; scene.environmentRotation.y = Math.PI / 2;
 
+// v18: reflejo de interior para los espejos (techo claro, pared arena, suelo de roble), en vez del cielo de fuera
+const interior = (() => {
+  const c = document.createElement('canvas'); c.width = 64; c.height = 32; const g = c.getContext('2d');
+  const gr = g.createLinearGradient(0, 0, 0, 32);
+  gr.addColorStop(0, '#efe8dc'); gr.addColorStop(0.42, '#d8cab5'); gr.addColorStop(0.58, '#cbb9a0'); gr.addColorStop(1, '#a58a66');
+  g.fillStyle = gr; g.fillRect(0, 0, 64, 32);
+  const t = new THREE.CanvasTexture(c); t.mapping = THREE.EquirectangularReflectionMapping; t.colorSpace = THREE.SRGBColorSpace; return t;
+})();
 const suelos = [], todo = [];
 // ?m=salon.glb para el salón solo; varios archivos separados por comas (GitHub no admite archivos de más de 100 MB)
 const MODELOS = (new URLSearchParams(location.search).get('m') || 'casa.glb').split(',');
@@ -81,6 +113,7 @@ const puertas = [];
 gltf.scene.traverse(o => {
   if (o.name.startsWith('puerta_') && o.userData && o.userData.giro !== undefined && !puertas.includes(o)) {
     o.userData.abierta = true; o.userData.objetivo = 0; o.userData.base = o.rotation.y; puertas.push(o);
+    o.userData.paso = (NAV.puertas || {})[o.name.split('_')[1]] || null;
   }
   if (!o.isMesh) return;
   const m = o.material, g = o.name.split('.')[0].split('_')[0];
@@ -91,6 +124,7 @@ gltf.scene.traverse(o => {
     o.material = b;
   } else {                                    // metal y vidrio: reflejo fijo del cielo
     m.envMapIntensity = 1.0;
+    if (/espejo|mirror/i.test(m.name)) m.envMap = interior;   // v18: un espejo de interior reflejando el cielo parecía un hueco al vacío
     if (m.transparent || m.opacity < 1) { m.depthWrite = false; m.side = THREE.DoubleSide; }
   }
   if (['suelo', 'fuera', 'obra'].includes(g)) suelos.push(o);
@@ -182,7 +216,8 @@ addEventListener('pointermove', e => {
   yaw += dx * 0.004; pitch = Math.max(-1.3, Math.min(1.3, pitch + dy * 0.004)); arr = [e.clientX, e.clientY];
 });
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
-window.__puertas = () => puertas.map(p => [p.name, +p.userData.giro.toFixed(3)]);
+window.__puertas = () => puertas.map(p => [p.name, +p.userData.giro.toFixed(3), p.userData.paso, p.children.length]);
+window.__libre = (x, z) => libre(x, z);
 window.__alternar = (i) => { alternar(puertas[i]); };
 window.__prueba = (o, d) => { const p = destino(new THREE.Vector3(...o), new THREE.Vector3(...d).normalize()); return p ? [p.x, p.y, p.z] : null; };
 window.__vista = (x, z, y, ang, inc) => { rig.position.set(x, 0, z); camera.position.set(0, y, 0); yaw = -ang; pitch = inc || 0; };
