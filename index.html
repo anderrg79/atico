@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Ático Santurtzi · salón-cocina en VR</title>
+<title>Ático Santurtzi en VR</title>
 <style>
   html, body { margin: 0; height: 100%; background: #1d1b18; color: #f2ece2; font-family: system-ui, sans-serif; overflow: hidden; }
   #info { position: absolute; top: 12px; left: 12px; right: 12px; font-size: 15px; line-height: 1.4; text-shadow: 0 1px 2px #000; pointer-events: none; }
@@ -19,9 +19,9 @@
 </head>
 <body>
 <div id="carga">Cargando el salón… <span id="pc"></span></div>
-<div id="info"><b>Ático de Santurtzi · salón-cocina</b> — escala real 1:1.<br>
-En las gafas: anda con tus pasos; para ir más lejos, aprieta el gatillo, apunta al suelo y suelta. Palanca a los lados: girar 30°.<br>
-En pantalla: arrastra para mirar, clic en el suelo para ir.</div>
+<div id="info"><b>Ático de Santurtzi</b> — escala real 1:1.<br>
+En las gafas: anda con tus pasos; para ir más lejos, aprieta el gatillo, apunta al suelo y suelta. Apunta a una puerta y suelta el gatillo para abrirla o cerrarla. Palanca a los lados: girar 30°.<br>
+En pantalla: arrastra para mirar, clic en el suelo para ir, clic en una puerta para abrirla o cerrarla.</div>
 <script type="module">
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -67,11 +67,21 @@ scene.background = cielo; scene.environment = cielo;
 scene.backgroundRotation.y = Math.PI / 2; scene.environmentRotation.y = Math.PI / 2;
 
 const suelos = [], todo = [];
-const gltf = await new GLTFLoader().loadAsync('salon.glb', e => {
-  if (e.total) document.getElementById('pc').textContent = Math.round(100 * e.loaded / e.total) + ' %';
-});
+// ?m=salon.glb para el salón solo; varios archivos separados por comas (GitHub no admite archivos de más de 100 MB)
+const MODELOS = (new URLSearchParams(location.search).get('m') || 'casa.glb').split(',');
+const gltf = { scene: new THREE.Group() };
+for (const [k, f] of MODELOS.entries()) {
+  const g_ = await new GLTFLoader().loadAsync(f, e => {
+    if (e.total) document.getElementById('pc').textContent = Math.round(100 * (k + e.loaded / e.total) / MODELOS.length) + ' %';
+  });
+  gltf.scene.add(g_.scene);
+}
 const aniso = renderer.capabilities.getMaxAnisotropy();
+const puertas = [];
 gltf.scene.traverse(o => {
+  if (o.name.startsWith('puerta_') && o.userData && o.userData.giro !== undefined && !puertas.includes(o)) {
+    o.userData.abierta = true; o.userData.objetivo = 0; o.userData.base = o.rotation.y; puertas.push(o);
+  }
   if (!o.isMesh) return;
   const m = o.material, g = o.name.split('.')[0].split('_')[0];
   if (m.map) {                               // atlas horneado: color y luz ya calculados -> sin iluminación
@@ -107,6 +117,16 @@ const marca = new THREE.Mesh(new THREE.RingGeometry(0.18, 0.24, 40).rotateX(-Mat
   new THREE.MeshBasicMaterial({ color: 0x9fe08a, transparent: true, opacity: 0.9 }));
 marca.visible = false; scene.add(marca);
 const ray = new THREE.Raycaster();
+const puertaDe = o => { while (o) { if (puertas.includes(o)) return o; o = o.parent; } return null; };
+function apuntaPuerta(origen, dir) {        // puerta a menos de 3 m que sea lo primero que toca el rayo
+  ray.set(origen, dir); ray.far = 3;
+  const h = ray.intersectObjects(todo, false)[0];
+  return h ? puertaDe(h.object) : null;
+}
+function alternar(p) {                       // abierta (como se horneó) <-> cerrada (o al revés en la que se horneó cerrada)
+  p.userData.abierta = !p.userData.abierta;
+  p.userData.objetivo = p.userData.abierta ? 0 : p.userData.giro;
+}
 function destino(origen, dir) {
   ray.set(origen, dir); ray.far = 40;
   const h = ray.intersectObjects(todo, false)[0];
@@ -128,7 +148,9 @@ const mandos = [0, 1].map(i => {
   c.addEventListener('selectstart', () => { c.userData.apunta = true; linea.visible = true; });
   c.addEventListener('selectend', () => {
     c.userData.apunta = false; linea.visible = false;
-    if (c.userData.p) irA(c.userData.p); marca.visible = false; c.userData.p = null;
+    if (c.userData.puerta) alternar(c.userData.puerta);
+    else if (c.userData.p) irA(c.userData.p);
+    marca.visible = false; c.userData.p = null; c.userData.puerta = null;
   });
   rig.add(c);
   const g = renderer.xr.getControllerGrip(i); g.add(fab.createControllerModel(g)); rig.add(g);
@@ -147,7 +169,10 @@ renderer.domElement.addEventListener('pointerdown', e => { arr = [e.clientX, e.c
 addEventListener('pointerup', e => {
   if (arr && !movido) {
     const v = new THREE.Vector2(e.clientX / innerWidth * 2 - 1, -e.clientY / innerHeight * 2 + 1);
-    ray.setFromCamera(v, camera); const p = destino(ray.ray.origin.clone(), ray.ray.direction.clone()); if (p) irA(p);
+    ray.setFromCamera(v, camera);
+    const o_ = ray.ray.origin.clone(), d_ = ray.ray.direction.clone();
+    const pu = apuntaPuerta(o_, d_);
+    if (pu) alternar(pu); else { const p = destino(o_, d_); if (p) irA(p); }
   }
   arr = null;
 });
@@ -157,6 +182,8 @@ addEventListener('pointermove', e => {
   yaw += dx * 0.004; pitch = Math.max(-1.3, Math.min(1.3, pitch + dy * 0.004)); arr = [e.clientX, e.clientY];
 });
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+window.__puertas = () => puertas.map(p => [p.name, +p.userData.giro.toFixed(3)]);
+window.__alternar = (i) => { alternar(puertas[i]); };
 window.__prueba = (o, d) => { const p = destino(new THREE.Vector3(...o), new THREE.Vector3(...d).normalize()); return p ? [p.x, p.y, p.z] : null; };
 window.__vista = (x, z, y, ang, inc) => { rig.position.set(x, 0, z); camera.position.set(0, y, 0); yaw = -ang; pitch = inc || 0; };
 
@@ -166,7 +193,8 @@ renderer.setAnimationLoop(() => {
     for (const c of mandos) {
       if (!c.userData.apunta) continue;
       c.getWorldPosition(tmpO); c.getWorldQuaternion(q); tmpD.set(0, 0, -1).applyQuaternion(q);
-      const p = destino(tmpO, tmpD); c.userData.p = p;
+      c.userData.puerta = apuntaPuerta(tmpO, tmpD);
+      const p = c.userData.puerta ? null : destino(tmpO, tmpD); c.userData.p = p;
       marca.visible = !!p; if (p) marca.position.set(p.x, p.y + 0.01, p.z);
     }
     const s = renderer.xr.getSession();
@@ -177,6 +205,10 @@ renderer.setAnimationLoop(() => {
     }
   } else {
     camera.rotation.set(-pitch, -yaw, 0, 'YXZ');
+  }
+  for (const p of puertas) {                 // las puertas giran suave sobre su bisagra
+    const ob = p.userData.base + p.userData.objetivo;
+    p.rotation.y += (ob - p.rotation.y) * 0.12;
   }
   if (renderer.xr.isPresenting) veloCabeza();
   renderer.render(scene, camera);
