@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ático Santurtzi · salón-cocina en VR</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #1d1b18; color: #f2ece2; font-family: system-ui, sans-serif; overflow: hidden; }
+  #info { position: absolute; top: 12px; left: 12px; right: 12px; font-size: 15px; line-height: 1.4; text-shadow: 0 1px 2px #000; pointer-events: none; }
+  #info b { color: #e8c98f; }
+  #carga { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 22px; background: #1d1b18; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "./lib/build/three.module.js",
+  "three/addons/": "./lib/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="carga">Cargando el salón… <span id="pc"></span></div>
+<div id="info"><b>Ático de Santurtzi · salón-cocina</b> — escala real 1:1.<br>
+En las gafas: anda con tus pasos; para ir más lejos, aprieta el gatillo, apunta al suelo y suelta. Palanca a los lados: girar 30°.<br>
+En pantalla: arrastra para mirar, clic en el suelo para ir.</div>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { VRButton } from 'three/addons/webxr/VRButton.js';
+import { XRControllerModelFactory } from 'three/addons/webxr/XRControllerModelFactory.js';
+
+// Coordenadas: x de la escena = x del plano (este), z = y del plano (sur), y = altura. El norte (el mar) es -z.
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.NoToneMapping;            // la luz ya viene revelada desde Blender
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local-floor');      // suelo de la casa = tu suelo; los ojos, a tu altura real
+renderer.xr.setFramebufferScaleFactor(1.4);            // más nitidez en las Quest 3
+renderer.xr.setFoveation(0.2);
+document.body.appendChild(renderer.domElement);
+document.body.appendChild(VRButton.createButton(renderer));
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.05, 6000);
+const rig = new THREE.Group(); rig.add(camera); scene.add(rig);
+scene.add(new THREE.HemisphereLight(0xfff4e6, 0x7a6a58, 1.2));
+
+const NAV = await (await fetch('nav.json')).json();
+const libre = (x, z) => {
+  const i = Math.floor((x - NAV.x0) / NAV.paso), j = Math.floor((z - NAV.y0) / NAV.paso);
+  return j >= 0 && j < NAV.ny && i >= 0 && i < NAV.nx && NAV.libre[j][i] === '1';
+};
+const [IX, IZ] = NAV.inicio;
+rig.position.set(IX, 0, IZ);
+camera.position.set(0, 1.6, 0);          // solo en pantalla; en las gafas manda la altura real de quien mira
+
+// cielo: panorámica del mar y la costa (centro de la imagen = norte)
+const tl = new THREE.TextureLoader();
+const cielo = await tl.loadAsync('cielo.jpg');
+cielo.mapping = THREE.EquirectangularReflectionMapping; cielo.colorSpace = THREE.SRGBColorSpace;
+scene.background = cielo; scene.environment = cielo;
+scene.backgroundRotation.y = Math.PI / 2; scene.environmentRotation.y = Math.PI / 2;
+
+const suelos = [];
+const gltf = await new GLTFLoader().loadAsync('salon.glb', e => {
+  if (e.total) document.getElementById('pc').textContent = Math.round(100 * e.loaded / e.total) + ' %';
+});
+const aniso = renderer.capabilities.getMaxAnisotropy();
+gltf.scene.traverse(o => {
+  if (!o.isMesh) return;
+  const m = o.material, g = o.name.split('.')[0].split('_')[0];
+  if (m.map) {                               // atlas horneado: color y luz ya calculados -> sin iluminación
+    m.map.anisotropy = aniso; m.map.colorSpace = THREE.SRGBColorSpace;
+    const b = new THREE.MeshBasicMaterial({ map: m.map, side: THREE.FrontSide });
+    if (m.alphaTest || m.transparent) { b.alphaTest = 0.5; b.side = THREE.DoubleSide; }
+    o.material = b;
+  } else {                                    // metal y vidrio: reflejo fijo del cielo
+    m.envMapIntensity = 1.0;
+    if (m.transparent || m.opacity < 1) { m.depthWrite = false; m.side = THREE.DoubleSide; }
+  }
+  if (['suelo', 'fuera', 'obra'].includes(g)) suelos.push(o);
+});
+scene.add(gltf.scene);
+document.getElementById('carga').remove();
+window.__listo = true;
+
+// --- teletransporte: gatillo apretado = rayo; al soltar, vas donde apunta si es suelo libre
+const marca = new THREE.Mesh(new THREE.RingGeometry(0.18, 0.24, 40).rotateX(-Math.PI / 2),
+  new THREE.MeshBasicMaterial({ color: 0x9fe08a, transparent: true, opacity: 0.9 }));
+marca.visible = false; scene.add(marca);
+const ray = new THREE.Raycaster();
+function destino(origen, dir) {
+  ray.set(origen, dir); ray.far = 40;
+  const h = ray.intersectObjects(suelos, false)[0];
+  if (!h || h.face.normal.clone().transformDirection(h.object.matrixWorld).y < 0.5) return null;
+  if (h.point.y > 0.2 || !libre(h.point.x, h.point.z)) return null;
+  return h.point;
+}
+function irA(p) {                            // mueve el rig para que la cabeza quede encima del punto
+  const cab = new THREE.Vector3(); camera.getWorldPosition(cab);
+  rig.position.x += p.x - cab.x; rig.position.z += p.z - cab.z;
+}
+const fab = new XRControllerModelFactory();
+const mandos = [0, 1].map(i => {
+  const c = renderer.xr.getController(i);
+  const linea = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]),
+    new THREE.LineBasicMaterial({ color: 0xffffff }));
+  linea.scale.z = 6; linea.visible = false; c.add(linea);
+  c.addEventListener('selectstart', () => { c.userData.apunta = true; linea.visible = true; });
+  c.addEventListener('selectend', () => {
+    c.userData.apunta = false; linea.visible = false;
+    if (c.userData.p) irA(c.userData.p); marca.visible = false; c.userData.p = null;
+  });
+  rig.add(c);
+  const g = renderer.xr.getControllerGrip(i); g.add(fab.createControllerModel(g)); rig.add(g);
+  return c;
+});
+let giroListo = true;
+function girar(ang) {                         // giro a saltos alrededor de la cabeza (no marea)
+  const cab = new THREE.Vector3(); camera.getWorldPosition(cab);
+  rig.position.sub(cab).applyAxisAngle(new THREE.Vector3(0, 1, 0), ang).add(cab);
+  rig.rotation.y += ang;
+}
+
+// --- en pantalla: arrastrar para mirar, clic en el suelo para ir
+let yaw = 0, pitch = 0, arr = null, movido = false;
+renderer.domElement.addEventListener('pointerdown', e => { arr = [e.clientX, e.clientY]; movido = false; });
+addEventListener('pointerup', e => {
+  if (arr && !movido) {
+    const v = new THREE.Vector2(e.clientX / innerWidth * 2 - 1, -e.clientY / innerHeight * 2 + 1);
+    ray.setFromCamera(v, camera); const p = destino(ray.ray.origin.clone(), ray.ray.direction.clone()); if (p) irA(p);
+  }
+  arr = null;
+});
+addEventListener('pointermove', e => {
+  if (!arr) return; const dx = e.clientX - arr[0], dy = e.clientY - arr[1];
+  if (Math.abs(dx) + Math.abs(dy) > 3) movido = true;
+  yaw += dx * 0.004; pitch = Math.max(-1.3, Math.min(1.3, pitch + dy * 0.004)); arr = [e.clientX, e.clientY];
+});
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+window.__vista = (x, z, y, ang, inc) => { rig.position.set(x, 0, z); camera.position.set(0, y, 0); yaw = -ang; pitch = inc || 0; };
+
+const tmpO = new THREE.Vector3(), tmpD = new THREE.Vector3(), q = new THREE.Quaternion();
+renderer.setAnimationLoop(() => {
+  if (renderer.xr.isPresenting) {
+    for (const c of mandos) {
+      if (!c.userData.apunta) continue;
+      c.getWorldPosition(tmpO); c.getWorldQuaternion(q); tmpD.set(0, 0, -1).applyQuaternion(q);
+      const p = destino(tmpO, tmpD); c.userData.p = p;
+      marca.visible = !!p; if (p) marca.position.set(p.x, p.y + 0.01, p.z);
+    }
+    const s = renderer.xr.getSession();
+    for (const src of s ? s.inputSources : []) {
+      const ax = src.gamepad && src.gamepad.axes; if (!ax || ax.length < 4) continue;
+      if (Math.abs(ax[2]) > 0.7 && giroListo) { girar(ax[2] > 0 ? -Math.PI / 6 : Math.PI / 6); giroListo = false; }
+      if (Math.abs(ax[2]) < 0.3) giroListo = true;
+    }
+  } else {
+    camera.rotation.set(-pitch, -yaw, 0, 'YXZ');
+  }
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>
