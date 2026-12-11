@@ -103,7 +103,9 @@ const interior = (() => {
 })();
 const suelos = [], todo = [];
 // ?m=salon.glb para el salón solo; varios archivos separados por comas (GitHub no admite archivos de más de 100 MB)
-const MODELOS = (new URLSearchParams(location.search).get('m') || 'casa.glb').split(',');
+// móviles (sin VR): casa-movil.glb, con las texturas a 2048 (a 4096 Safari del iPhone se queda sin memoria: «ha habido un problema»); gafas y ordenador: casa.glb
+const esMovil = !hayXR && (/iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+const MODELOS = (new URLSearchParams(location.search).get('m') || (esMovil ? 'casa-movil.glb' : 'casa.glb')).split(',');
 const gltf = { scene: new THREE.Group() };
 for (const [k, f] of MODELOS.entries()) {
   const g_ = await new GLTFLoader().loadAsync(f, e => {
