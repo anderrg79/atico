@@ -2,13 +2,23 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.json">
+<meta name="apple-mobile-web-app-title" content="Suegros">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Piso de los suegros en VR</title>
 <style>
   html, body { margin: 0; height: 100%; background: #1d1b18; color: #f2ece2; font-family: system-ui, sans-serif; overflow: hidden; }
   #info { position: absolute; top: 12px; left: 12px; right: 12px; font-size: 15px; line-height: 1.4; text-shadow: 0 1px 2px #000; pointer-events: none; }
   #info b { color: #e8c98f; }
   #carga { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 22px; background: #1d1b18; }
+#info { transition: opacity .6s; }
+#info.fuera { opacity: 0; }
+.bot { position: absolute; top: 10px; width: 40px; height: 40px; border-radius: 20px; border: 1px solid #fff8; background: #0006; color: #fff; font-size: 20px; line-height: 38px; text-align: center; padding: 0; opacity: .55; z-index: 5; }
+#bAyuda { right: 10px; } #bPant { right: 58px; }
+html, body { touch-action: none; -webkit-user-select: none; user-select: none; }
 </style>
 <script type="importmap">
 { "imports": {
@@ -22,6 +32,7 @@
 <div id="info"><b>Piso de los suegros (v4)</b> — escala real 1:1.<br>
 En las gafas: anda con tus pasos; para ir más lejos, aprieta el gatillo, apunta al suelo y suelta. Las puertas están abiertas: se cruzan saltando o deslizándote; apunta a una y suelta el gatillo para cerrarla o abrirla. Palanca izquierda: deslizarte (si te marea, usa el salto). Palanca derecha a los lados: girar 30°.<br>
 En pantalla: arrastra para mirar, clic en el suelo para ir, clic en una puerta para abrirla o cerrarla.</div>
+<button class="bot" id="bAyuda" title="Ayuda">?</button><button class="bot" id="bPant" title="Pantalla completa">⛶</button>
 <script type="module">
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -39,7 +50,17 @@ renderer.xr.setReferenceSpaceType('local-floor');      // suelo de la casa = tu 
 renderer.xr.setFramebufferScaleFactor(1.4);            // más nitidez en las Quest 3
 renderer.xr.setFoveation(0.2);
 document.body.appendChild(renderer.domElement);
-document.body.appendChild(VRButton.createButton(renderer));
+const botonVR = VRButton.createButton(renderer); document.body.appendChild(botonVR);
+// como el ático (v18b): fuera de las gafas no se enseña el botón de VR; las instrucciones se quitan solas y vuelven con «?»
+const hayXR = navigator.xr ? await navigator.xr.isSessionSupported('immersive-vr').catch(() => false) : false;
+if (!hayXR) botonVR.style.display = 'none';
+const info = document.getElementById('info'); let tInfo = setTimeout(() => info.classList.add('fuera'), 7000);
+document.getElementById('bAyuda').addEventListener('click', e => { e.stopPropagation(); clearTimeout(tInfo); info.classList.toggle('fuera'); });
+renderer.domElement.addEventListener('pointerdown', () => { clearTimeout(tInfo); info.classList.add('fuera'); });
+const bPant = document.getElementById('bPant'), raizP = document.documentElement;
+const pedirP = raizP.requestFullscreen || raizP.webkitRequestFullscreen;
+if (!pedirP || navigator.standalone) bPant.style.display = 'none';
+else bPant.addEventListener('click', e => { e.stopPropagation(); if (document.fullscreenElement || document.webkitFullscreenElement) (document.exitFullscreen || document.webkitExitFullscreen).call(document); else pedirP.call(raizP); });
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.05, 300)   // v16b: lejos = 300 m (con 6 km las superficies pegadas parpadeaban);
